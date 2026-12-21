@@ -67,7 +67,7 @@ static inline HWND GetMsgBoxParent() noexcept {
 // MsgBox()
 //
 int MsgBox(UINT uType, UINT uIdMsg, ...) noexcept {
-	WCHAR szBuf[1024];
+	WCHAR szBuf[1024 - 128];
 	WCHAR szText[1024];
 
 	GetString(uIdMsg, szBuf, COUNTOF(szBuf));
@@ -104,8 +104,7 @@ int MsgBox(UINT uType, UINT uIdMsg, ...) noexcept {
 		}
 	}
 
-	WCHAR szTitle[128];
-	GetString(IDS_APPTITLE, szTitle, COUNTOF(szTitle));
+	GetString(IDS_APPTITLE, szBuf, COUNTOF(szBuf));
 
 	uType |= MB_SETFOREGROUND;
 	if (bWindowLayoutRTL) {
@@ -114,7 +113,7 @@ int MsgBox(UINT uType, UINT uIdMsg, ...) noexcept {
 
 	HWND hwnd = GetMsgBoxParent();
 	DialogHook_Start(DialogRefData_MessageBox);
-	const int result = MessageBoxEx(hwnd, szText, szTitle, uType, lang);
+	const int result = MessageBoxEx(hwnd, szText, szBuf, uType, lang);
 	DialogHook_Stop();
 	return result;
 }
@@ -861,13 +860,14 @@ static INT_PTR CALLBACK FileMRUDlgProc(HWND hwnd, UINT umsg, WPARAM wParam, LPAR
 							  LVSIL_NORMAL);
 
 		// Update view
-		SendWMCommand(hwnd, IDC_FILEMRU_UPDATE_VIEW);
-		SetDlgItemInt(hwnd, IDC_MRU_COUNT_VALUE, iMaxRecentFiles, FALSE);
-
 		if (bSaveRecentFiles) {
 			CheckDlgButton(hwnd, IDC_SAVEMRU, BST_CHECKED);
+			if (!mruFile.Loaded()) {
+				mruFile.Load();
+			}
 		}
-
+		SendWMCommand(hwnd, IDC_FILEMRU_UPDATE_VIEW);
+		SetDlgItemInt(hwnd, IDC_MRU_COUNT_VALUE, iMaxRecentFiles, FALSE);
 		DarkMode_InitDialog(hwnd);
 	}
 	return TRUE;
@@ -1846,9 +1846,11 @@ bool SelectDefLineEndingDlg(HWND hwnd) noexcept {
 	return iResult == IDOK;
 }
 
+extern HWND hDlgWarnLineEnding;
 static INT_PTR CALLBACK WarnLineEndingDlgProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam) noexcept {
 	switch (umsg) {
 	case WM_INITDIALOG: {
+		hDlgWarnLineEnding = hwnd;
 		SetWindowLongPtr(hwnd, DWLP_USER, lParam);
 		const EditFileIOStatus * const status = AsPointer<EditFileIOStatus *>(lParam);
 
@@ -1889,6 +1891,7 @@ static INT_PTR CALLBACK WarnLineEndingDlgProc(HWND hwnd, UINT umsg, WPARAM wPara
 			EditFileIOStatus *status = AsPointer<EditFileIOStatus *>(GetWindowLongPtr(hwnd, DWLP_USER));
 			const int iEOLMode = static_cast<int>(SendDlgItemMessage(hwnd, IDC_EOLMODELIST, CB_GETCURSEL, 0, 0));
 			status->iEOLMode = GetScintillaEOLMode(iEOLMode);
+			status->bInconsistent = true;
 			bWarnLineEndings = IsButtonChecked(hwnd, IDC_WARNINCONSISTENTEOLS);
 			EndDialog(hwnd, IDOK);
 		}
@@ -1904,10 +1907,10 @@ static INT_PTR CALLBACK WarnLineEndingDlgProc(HWND hwnd, UINT umsg, WPARAM wPara
 	return FALSE;
 }
 
-bool WarnLineEndingDlg(HWND hwnd, EditFileIOStatus *status) noexcept {
+void WarnLineEndingDlg(HWND hwnd, EditFileIOStatus *status) noexcept {
 	MessageBeep(MB_ICONEXCLAMATION);
-	const INT_PTR iResult = ThemedDialogBoxParam(g_hInstance, MAKEINTRESOURCE(IDD_WARNLINEENDS), hwnd, WarnLineEndingDlgProc, AsInteger<LPARAM>(status));
-	return iResult == IDOK;
+	ThemedDialogBoxParam(g_hInstance, MAKEINTRESOURCE(IDD_WARNLINEENDS), hwnd, WarnLineEndingDlgProc, AsInteger<LPARAM>(status));
+	hDlgWarnLineEnding = nullptr;
 }
 
 void InitZoomLevelComboBox(HWND hwnd, int nCtlId, int zoomLevel) noexcept {
@@ -2368,6 +2371,7 @@ INT_PTR CALLBACK InfoBoxDlgProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lPar
 		if (dwId >= IDC_INFOBOXRECT && dwId <= IDC_INFOBOXTEXT) {
 			HDC hdc = AsPointer<HDC>(wParam);
 			SetBkMode(hdc, TRANSPARENT);
+			SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
 			return AsInteger<LONG_PTR>(GetSysColorBrush(COLOR_WINDOW));
 		}
 	}
@@ -2406,7 +2410,7 @@ INT_PTR InfoBox(UINT uType, LPCWSTR lpstrSetting, UINT uidMessage, ...) noexcept
 		return (uType == MB_YESNO) ? IDYES : IDOK;
 	}
 
-	WCHAR wchFormat[512];
+	WCHAR wchFormat[512 + 256];
 	GetString(uidMessage, wchFormat, COUNTOF(wchFormat));
 
 	WCHAR lpstrMessage[1024];

@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include <stdexcept>
+#include <compare>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -593,6 +594,7 @@ class CaseConverter final : public ICaseConverter {
 	struct CharacterConversion {
 		int character = 0;
 		ConversionString conversion;
+		// Empty case: NUL -> "".
 		constexpr CharacterConversion() noexcept = default;
 		CharacterConversion(int character_, const char *conversion_) noexcept : character(character_) {
 			memcpy(conversion.conversion, conversion_, maxConversionLength + 1);
@@ -616,13 +618,12 @@ public:
 		characterToConversion.emplace_back(character, conversion);
 	}
 	const char *Find(int character) const {
-		const auto it = std::lower_bound(characters.begin(), characters.end(), character);
+		const auto it = std::ranges::lower_bound(characters, character);
 		if (it == characters.end())
 			return nullptr;
-		else if (*it == character)
+		if (*it == character)
 			return conversions[it - characters.begin()].conversion;
-		else
-			return nullptr;
+		return nullptr;
 	}
 	size_t CaseConvertString(char *converted, size_t sizeConverted, const char *mixed, size_t lenMixed) const override {
 		size_t lenConverted = 0;

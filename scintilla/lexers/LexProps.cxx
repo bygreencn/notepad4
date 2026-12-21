@@ -40,27 +40,26 @@ void ColourisePropsDoc(Sci_PositionU startPos, Sci_Position lengthDoc, int initS
 	//	For properties files, set to 0 to style all lines that start with whitespace in the default style.
 	//	This is not suitable for SciTE .properties files which use indentation for flow control but
 	//	can be used for RFC2822 text where indentation is used for continuation lines.
-	const bool allowInitialSpaces = styler.GetPropertyBool("lexer.props.allow.initial.spaces", true);
+	constexpr bool allowInitialSpaces = true; //styler.GetPropertyBool("lexer.lang", true);
 
-	const Sci_Position endPos = startPos + lengthDoc;
-	const Sci_Line maxLines = styler.GetLine((endPos == styler.Length()) ? endPos : endPos - 1);
+	const Sci_PositionU endPos = startPos + lengthDoc;
 
 	styler.StartAt(startPos);
 	styler.StartSegment(startPos);
 
 	Sci_Line lineCurrent = styler.GetLine(startPos);
 	Sci_PositionU lineStartCurrent = styler.LineStart(lineCurrent);
-	Sci_PositionU lineStartNext = styler.LineStart(lineCurrent + 1);
 
 #if !ENABLE_FOLD_PROPS_COMMENT
 	const bool fold = styler.GetPropertyBool("fold");
 	int prevLevel = (lineCurrent > 0) ? styler.LevelAt(lineCurrent - 1) : SC_FOLDLEVELBASE;
 #endif
 
-	while (lineCurrent <= maxLines) {
+	while (lineStartCurrent < endPos) {
 		Sci_PositionU i = lineStartCurrent;
+		const Sci_PositionU lineStartNext = styler.LineStart(lineCurrent + 1);
 		unsigned char ch = styler[i];
-		if (allowInitialSpaces) {
+		if constexpr (allowInitialSpaces) {
 			const Sci_PositionU lineEndPos = lineStartNext - 1;
 			while (i < lineEndPos && isspacechar(ch)) {
 				ch = styler[++i];
@@ -82,7 +81,7 @@ void ColourisePropsDoc(Sci_PositionU startPos, Sci_Position lengthDoc, int initS
 			if (isAssignChar(chNext)) {
 				styler.ColorTo(i + 1, SCE_PROPS_ASSIGNMENT);
 			}
-		} else if (allowInitialSpaces || !isspacechar(ch)) {
+		} else if constexpr (allowInitialSpaces || !isspacechar(ch)) {
 			while (i < lineStartNext) {
 				ch = styler[i];
 				if (isAssignChar(ch)) {
@@ -135,14 +134,13 @@ void ColourisePropsDoc(Sci_PositionU startPos, Sci_Position lengthDoc, int initS
 #endif
 		lineStartCurrent = lineStartNext;
 		lineCurrent++;
-		lineStartNext = styler.LineStart(lineCurrent + 1);
 	}
 }
 
 #if ENABLE_FOLD_PROPS_COMMENT
 void FoldPropsDoc(Sci_PositionU startPos, Sci_Position lengthDoc, int /*initStyle*/, LexerWordList /*keywordLists*/, Accessor &styler) {
 	const Sci_Position endPos = startPos + lengthDoc;
-	const Sci_Line maxLines = styler.GetLine((endPos == styler.Length()) ? endPos : endPos - 1);
+	const Sci_Line maxLines = styler.GetLine(endPos);
 
 	Sci_Line lineCurrent = styler.GetLine(startPos);
 

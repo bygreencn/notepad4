@@ -77,7 +77,7 @@ static const TBBUTTON tbbMainWnd[] =
 };
 // NOLINTEND(readability-redundant-zero-initializer)
 
-static HWND hwndDriveBox;
+HWND hwndDriveBox;
 HWND	hwndDirList;
 HWND	hwndMain;
 static HICON hTrayIcon = nullptr;
@@ -119,6 +119,7 @@ static bool bShowStatusbar;
 static bool bShowDriveBox;
 
 WCHAR		tchFilter[DL_FILTER_BUFSIZE];
+int			styleThemeSetting;
 bool		bNegFilter;
 bool		bDefColorNoFilter;
 bool		bDefColorFilter;
@@ -220,7 +221,7 @@ static int	iOpacityLevel		= 75;
 static bool	flagPosParam		= false;
 
 static inline bool HasFilter() noexcept {
-	return !StrEqualEx(tchFilter, L"*.*") || bNegFilter;
+	return bNegFilter || !StrEqualEx(tchFilter, L"*.*");
 }
 
 //=============================================================================
@@ -322,13 +323,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 #if NP2_ENABLE_APP_LOCALIZATION_DLL
 	g_exeInstance = hInstance;
 #endif
-#if _WIN32_WINNT < _WIN32_WINNT_VISTA
 	// Set the Windows version global variable
+	OSVERSIONINFOW version;
+	version.dwOSVersionInfoSize = sizeof(version);
+	version.dwMajorVersion = 0;
+	version.dwMinorVersion = 0;
+	version.dwBuildNumber = 0;
 	NP2_COMPILER_WARNING_PUSH
 	NP2_IGNORE_WARNING_DEPRECATED_DECLARATIONS
-	g_uWinVer = LOWORD(GetVersion());
+	GetVersionEx(&version);
 	NP2_COMPILER_WARNING_POP
-	g_uWinVer = MAKEWORD(HIBYTE(g_uWinVer), LOBYTE(g_uWinVer));
+#if _WIN32_WINNT < _WIN32_WINNT_VISTA
+	g_uWinVer = (version.dwMajorVersion << 8) | version.dwMinorVersion;
 #endif
 
 	g_hDefaultHeap = GetProcessHeap();
@@ -372,9 +378,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 	LoadDpiForWindow();
 #endif
 
+	DarkMode_Init(version);
 	// Load Settings
 	LoadSettings();
-	DarkMode_Init();
+	if (DarkMode_IsActive()) {
+		DarkMode_SetAppDarkMode(TRUE);
+	}
 
 	if (!InitApplication(hInstance)) {
 		CleanUpResources(false);
@@ -410,9 +419,13 @@ BOOL InitApplication(HINSTANCE hInstance) noexcept {
 	wc.cbClsExtra    = 0;
 	wc.cbWndExtra    = 0;
 	wc.hInstance     = hInstance;
+#if NP2_ENABLE_APP_LOCALIZATION_DLL
+	wc.hIcon         = LoadIcon(g_exeInstance, MAKEINTRESOURCE(IDR_MAINWND));
+#else
 	wc.hIcon         = LoadIcon(hInstance, MAKEINTRESOURCE(IDR_MAINWND));
+#endif
 	wc.hCursor       = LoadCursor(nullptr, IDC_ARROW);
-	wc.hbrBackground = AsPointer<HBRUSH, ULONG_PTR>(COLOR_3DFACE + 1);
+	wc.hbrBackground = DarkMode_GetBackgroundBrush();
 	wc.lpszMenuName  = nullptr;
 	wc.lpszClassName = WC_MATEPATH;
 	wc.hIconSm       = nullptr;
@@ -581,19 +594,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 		MsgDPIChanged(hwnd, wParam, lParam);
 		break;
 
+	case WM_SETTINGCHANGE:
+		DarkMode_HandleSettingChange(hwnd, lParam);
+		break;
+
 	// update colors of DirList manually
 	case WM_SYSCOLORCHANGE: {
 		SendMessage(hwndToolbar, WM_SYSCOLORCHANGE, wParam, lParam);
 		const LRESULT lret = DefWindowProc(hwnd, umsg, wParam, lParam);
 
-		COLORREF color = GetSysColor(COLOR_WINDOWTEXT);
-		if (HasFilter()) {
-			color = bDefColorFilter ? color : colorFilter;
-		} else {
-			color = bDefColorNoFilter ? color : colorNoFilter;
-		}
-		ListView_SetTextColor(hwndDirList, color);
-		ListView_RedrawItems(hwndDirList, 0, ListView_GetItemCount(hwndDirList) - 1);
+		DarkMode_SetFileListViewColor(hwndDirList, true);
 		return lret;
 	}
 
@@ -674,7 +684,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT umsg, WPARAM wParam, LPARAM lParam)
 	case WM_COPYDATA: {
 		PCOPYDATASTRUCT pcds = AsPointer<PCOPYDATASTRUCT>(lParam);
 
-		if (pcds->dwData == DATA_MATEPATH_PATHARG) {
+		if (pcds->dwData == DATA_MATEPATH_PATHARG && pcds->cbData > MAX_PATH*sizeof(WCHAR)) {
 			LPCWSTR lpsz = static_cast<LPCWSTR>(pcds->lpData);
 			DisplayPath(lpsz, IDS_ERR_CMDLINE);
 		}
@@ -815,6 +825,9 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	UNREFERENCED_PARAMETER(wParam);
 	hwndMain = hwnd;
 	g_uCurrentDPI = GetWindowDPI(hwnd);
+	if (DarkMode_IsActive()) {
+		DarkMode_SetDarkTitleBar(hwnd, TRUE);
+	}
 	HINSTANCE hInstance = (AsPointer<LPCREATESTRUCT>(lParam))->hInstance;
 	const DWORD dwExStyle = IsAppThemed() ? 0 : WS_EX_CLIENTEDGE;
 	hwndDirList = CreateWindowEx(
@@ -854,6 +867,7 @@ LRESULT MsgCreate(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 
 	// Window Initialization
 	// DriveBox
+	DarkMode_SetDriveBoxTheme(hwndDriveBox, FALSE);
 	DriveBox_Init(hwndDriveBox);
 	ComboBox_SetExtendedUI(hwndDriveBox, TRUE);
 	// DirList
@@ -933,7 +947,8 @@ void CreateBars(HWND hwnd, HINSTANCE hInstance) noexcept {
 
 	if (internalBitmap) {
 		HBITMAP hbmpCopy = static_cast<HBITMAP>(CopyImage(hbmp, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
-		const bool fProcessed = BitmapAlphaBlend(hbmpCopy, GetSysColor(COLOR_3DFACE), 0x60);
+		const COLORREF backColor = DarkMode_GetRebarBackColor();
+		const bool fProcessed = BitmapAlphaBlend(hbmpCopy, backColor, 0x80);
 		if (fProcessed) {
 			himl = ImageList_Create(bmp.bmHeight, bmp.bmHeight, ILC_COLOR32 | ILC_MASK, 0, 0);
 			ImageList_AddMasked(himl, hbmpCopy, CLR_DEFAULT);
@@ -1020,6 +1035,7 @@ void CreateBars(HWND hwnd, HINSTANCE hInstance) noexcept {
 
 	cyReBarFrame = bIsAppThemed ? 0 : 2;
 	cyDriveBoxFrame = bIsAppThemed ? 0 : 2;
+	DarkMode_ApplyToBars(hwndToolbar, hwndReBar, hwndStatus);
 }
 
 void RecreateBars(HWND hwnd, HINSTANCE hInstance) noexcept {
@@ -1071,7 +1087,7 @@ void MsgThemeChanged(HWND hwnd, WPARAM wParam, LPARAM lParam) noexcept {
 	DWORD dwExStyle = GetWindowExStyle(hwndDirList);
 	if (IsAppThemed()) {
 		dwExStyle &= ~WS_EX_CLIENTEDGE;
-		SetWindowTheme(hwndDirList, (bFullRowSelect ? L"Explorer" : L"Listview"), nullptr);
+		DarkMode_SetFileListViewTheme(hwndDirList, bFullRowSelect);
 	} else {
 		dwExStyle |= WS_EX_CLIENTEDGE;
 	}
@@ -2142,7 +2158,11 @@ LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 
 	case IDC_TOOLBAR:
 		switch (pnmh->code) {
+		case TBN_BEGINADJUST:
+			DialogHook_Start(DialogRefData_CustomizeToolbar);
+			break;
 		case TBN_ENDADJUST:
+			DialogHook_Stop();
 			mHistory.UpdateToolbar(hwndToolbar, IDT_HISTORY_BACK, IDT_HISTORY_FORWARD);
 			Toolbar_SetButtonImage(hwndToolbar, IDT_VIEW_FILTER, HasFilter() ? TB_DEL_FILTER_BMP : TB_ADD_FILTER_BMP);
 			break;
@@ -2166,6 +2186,9 @@ LRESULT MsgNotify(HWND hwnd, WPARAM wParam, LPARAM lParam) {
 		case TBN_RESET:
 			Toolbar_SetButtons(hwndToolbar, DefaultToolbarButtons, tbbMainWnd, COUNTOF(tbbMainWnd));
 			return FALSE;
+
+		case NM_CUSTOMDRAW:
+			return DarkMode_ToolbarCustomDraw(lParam);
 		}
 		break;
 
@@ -2234,15 +2257,8 @@ bool ChangeDirectory(HWND hwnd, LPCWSTR lpszNewDir, bool bUpdateHistory) {
 		GetCurrentDirectory(COUNTOF(szCurDir), szCurDir);
 		SetWindowPathTitle(hwnd, szCurDir);
 
-		COLORREF color = GetSysColor(COLOR_WINDOWTEXT);
-		const bool has = HasFilter();
-		if (has) {
-			color = bDefColorFilter ? color : colorFilter;
-		} else {
-			color = bDefColorNoFilter ? color : colorNoFilter;
-		}
-		Toolbar_SetButtonImage(hwndToolbar, IDT_VIEW_FILTER, (has ? TB_DEL_FILTER_BMP : TB_ADD_FILTER_BMP));
-		ListView_SetTextColor(hwndDirList, color);
+		const bool hasFilter = DarkMode_SetFileListViewColor(hwndDirList, false);
+		Toolbar_SetButtonImage(hwndToolbar, IDT_VIEW_FILTER, (hasFilter ? TB_DEL_FILTER_BMP : TB_ADD_FILTER_BMP));
 
 		const int cItems = DirList_Fill(hwndDirList, szCurDir, dwFillMask, tchFilter, bNegFilter, flagNoFadeHidden, nSortFlags, fSortRev);
 		DirList_StartIconThread(hwndDirList);
@@ -2484,6 +2500,12 @@ void LoadSettings() noexcept {
 	bTransparentMode = section.GetBool(L"TransparentMode", false);
 	bWindowLayoutRTL = section.GetBool(L"WindowLayoutRTL", false);
 
+	iValue = section.GetInt(L"StyleTheme", StyleTheme_AppDefault);
+	iValue = min<int>(iValue, StyleTheme_Max);
+	iValue = (iValue < StyleTheme_Light)? StyleTheme_System : iValue;
+	styleThemeSetting = iValue;
+	DarkMode_ResolveStyleTheme(iValue);
+
 	iValue = section.GetInt(L"EscFunction", EscFunction_None);
 	iEscFunction = clamp(static_cast<EscFunction>(iValue), EscFunction_None, EscFunction_Exit);
 
@@ -2656,6 +2678,7 @@ void SaveSettings(bool bSaveSettingsNow) noexcept {
 	section.SetBoolEx(L"MinimizeToTray", bMinimizeToTray, false);
 	section.SetBoolEx(L"TransparentMode", bTransparentMode, false);
 	section.SetBoolEx(L"WindowLayoutRTL", bWindowLayoutRTL, false);
+	section.SetIntEx(L"StyleTheme", styleThemeSetting, StyleTheme_AppDefault);
 	section.SetIntEx(L"EscFunction", static_cast<int>(iEscFunction), EscFunction_None);
 
 	section.SetIntEx(L"FillMask", dwFillMask, DL_ALLOBJECTS);

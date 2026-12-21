@@ -18,6 +18,7 @@
 
 #include <stdexcept>
 #include <utility>
+#include <compare>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -167,43 +168,6 @@ constexpr D2D1_TEXT_ANTIALIAS_MODE DWriteMapFontQuality(FontQuality extraFontFla
 	return static_cast<D2D1_TEXT_ANTIALIAS_MODE>((mask >> (2 * static_cast<int>(extraFontFlag & FontQuality::QualityMask))) & 3);
 }
 
-bool GetDWriteFontProperties(const LOGFONTW &lf, std::wstring &wsFamily,
-	DWRITE_FONT_WEIGHT &weight, DWRITE_FONT_STYLE &style, DWRITE_FONT_STRETCH &stretch) {
-	bool success = false;
-	if (gdiInterop) {
-		ComPtr<IDWriteFont> font;
-		HRESULT hr = gdiInterop->CreateFontFromLOGFONT(&lf, font.GetAddressOf());
-		if (SUCCEEDED(hr)) {
-			weight = font->GetWeight();
-			style = font->GetStyle();
-			stretch = font->GetStretch();
-
-			ComPtr<IDWriteFontFamily> family;
-			hr = font->GetFontFamily(family.GetAddressOf());
-			if (SUCCEEDED(hr)) {
-				ComPtr<IDWriteLocalizedStrings> names;
-				hr = family->GetFamilyNames(names.GetAddressOf());
-				if (SUCCEEDED(hr)) {
-					UINT32 index = 0;
-					BOOL exists = false;
-					names->FindLocaleName(L"en-us", &index, &exists);
-					if (!exists) {
-						index = 0;
-					}
-
-					UINT32 length = 0;
-					names->GetStringLength(index, &length);
-
-					wsFamily.resize(length + 1);
-					names->GetString(index, wsFamily.data(), length + 1);
-					success = wsFamily[0] != L'\0';
-				}
-			}
-		}
-	}
-	return success;
-}
-
 }
 
 namespace Scintilla::Internal {
@@ -213,34 +177,64 @@ FontWin::FontWin(const FontParameters &fp) {
 	// The negative is to allow for leading
 	lf.lfHeight = -std::abs(std::lround(fp.size));
 	lf.lfWeight = static_cast<LONG>(fp.weight);
-	lf.lfItalic = fp.italic ? 1 : 0;
+	lf.lfItalic = static_cast<BYTE>(fp.italic);
 	lf.lfCharSet = static_cast<BYTE>(fp.characterSet);
 	lf.lfQuality = Win32MapFontQuality(fp.extraFontFlag);
 	UTF16FromUTF8(fp.faceName, lf.lfFaceName, LF_FACESIZE);
 	if (fp.technology == Technology::Default) {
 		hfont = ::CreateFontIndirectW(&lf);
 	} else {
-		std::wstring wsFamily;
+		WCHAR wsFamily[LF_FACESIZE]; // family name is typeface name prefix
+		WCHAR wsLocale[LOCALE_NAME_MAX_LENGTH];
+		UTF16FromUTF8(fp.localeName, wsLocale, LOCALE_NAME_MAX_LENGTH);
+		LPCWSTR familyName = lf.lfFaceName;
 		DWRITE_FONT_WEIGHT weight = static_cast<DWRITE_FONT_WEIGHT>(fp.weight);
 		DWRITE_FONT_STYLE style = fp.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
 		DWRITE_FONT_STRETCH stretch = static_cast<DWRITE_FONT_STRETCH>(fp.stretch);
-		if (!GetDWriteFontProperties(lf, wsFamily, weight, style, stretch)) {
-			wsFamily = WStringFromUTF8(fp.faceName);
+		const FLOAT fHeight = static_cast<FLOAT>(fp.size);
+		// font weight is already validated inside Style_StrGetFontWeight()
+		if (gdiInterop) {
+			ComPtr<IDWriteFont> font;
+			HRESULT hr = gdiInterop->CreateFontFromLOGFONT(&lf, font.GetAddressOf());
+			if (SUCCEEDED(hr)) {
+				weight = font->GetWeight();
+				style = font->GetStyle();
+				stretch = font->GetStretch();
+
+				ComPtr<IDWriteFontFamily> family;
+				hr = font->GetFontFamily(family.GetAddressOf());
+				if (SUCCEEDED(hr)) {
+					ComPtr<IDWriteLocalizedStrings> names;
+					hr = family->GetFamilyNames(names.GetAddressOf());
+					if (SUCCEEDED(hr)) {
+						UINT32 index = 0;
+						BOOL exists = false;
+						names->FindLocaleName(L"en-us", &index, &exists);
+						if (!exists) {
+							index = 0;
+						}
+
+						memset(wsFamily, 0, sizeof(int));
+						names->GetString(index, wsFamily, LF_FACESIZE);
+						if (wsFamily[0] != L'\0') {
+							familyName = wsFamily;
+						}
+					}
+				}
+			}
 		}
 
-		const std::wstring wsLocale = WStringFromUTF8(fp.localeName);
-		const FLOAT fHeight = static_cast<FLOAT>(fp.size);
-		HRESULT hr = pIDWriteFactory->CreateTextFormat(wsFamily.c_str(), nullptr,
-			weight, style, stretch, fHeight, wsLocale.c_str(), pTextFormat.GetAddressOf());
+		HRESULT hr = pIDWriteFactory->CreateTextFormat(familyName, nullptr,
+			weight, style, stretch, fHeight, wsLocale, pTextFormat.GetAddressOf());
 		if (hr == E_INVALIDARG) {
 			// Possibly a bad locale name like "/" so try "en-us".
-			hr = pIDWriteFactory->CreateTextFormat(wsFamily.c_str(), nullptr,
+			hr = pIDWriteFactory->CreateTextFormat(familyName, nullptr,
 					weight, style, stretch, fHeight, L"en-us", pTextFormat.ReleaseAndGetAddressOf());
 		}
 		if (SUCCEEDED(hr)) {
 			pTextFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-
-			if (const TextLayout pTextLayout = LayoutCreate(L"X", pTextFormat.Get())) {
+			constexpr WCHAR text[2] = {L'X', L'\0'};
+			if (const TextLayout pTextLayout = LayoutCreate({text, 1}, pTextFormat.Get())) {
 				constexpr int maxLines = 2;
 				DWRITE_LINE_METRICS lineMetrics[maxLines]{};
 				UINT32 lineCount = 0;
@@ -1145,7 +1139,7 @@ void ScreenLineLayout::FillTextLayoutFormats(const IScreenLine *screenLine, IDWr
 std::wstring ScreenLineLayout::ReplaceRepresentation(std::string_view text) {
 	const TextWide wideText(text, CpUtf8);
 	std::wstring ws(wideText.data(), wideText.length());
-	std::replace(ws.begin(), ws.end(), L'\t', L'X');
+	std::ranges::replace(ws, L'\t', L'X');
 	return ws;
 }
 
@@ -1716,8 +1710,8 @@ ID2D1Factory *pD2DFactory = nullptr;
 
 #if _WIN32_WINNT >= _WIN32_WINNT_WIN7
 HRESULT CreateD3D(D3D11Device &device) noexcept {
-	device = nullptr;
-	if (!fnDCD) {
+	const auto fnCreateDevice = fnDCD;
+	if (!fnCreateDevice) {
 		return E_FAIL;
 	}
 
@@ -1734,13 +1728,13 @@ HRESULT CreateD3D(D3D11Device &device) noexcept {
 	// Create device.
 	// Try for a hardware device but, if that fails, fall back to the Warp software rasterizer.
 	ComPtr<ID3D11Device> upDevice;
-	HRESULT hr = S_OK;
-	constexpr D3D_DRIVER_TYPE typesToTry[] = { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP };
-	for (const D3D_DRIVER_TYPE type : typesToTry) {
-		hr = fnDCD(nullptr,
-			type,
+	HRESULT hr = E_FAIL;
+	unsigned typesToTry = D3D_DRIVER_TYPE_HARDWARE | (D3D_DRIVER_TYPE_WARP << 4);
+	while (typesToTry) {
+		hr = fnCreateDevice(nullptr,
+			static_cast<D3D_DRIVER_TYPE>(typesToTry & 15),
 			{},
-			D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+			D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED,
 			featureLevels,
 			ARRAYSIZE(featureLevels),
 			D3D11_SDK_VERSION,
@@ -1756,6 +1750,7 @@ HRESULT CreateD3D(D3D11Device &device) noexcept {
 			break;
 		}
 		// Platform::DebugPrintf("Failed to create D3D11 device 0x%lx\n", hr);
+		typesToTry >>= 4;
 	}
 
 	return hr;
